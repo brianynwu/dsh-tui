@@ -29,6 +29,17 @@ export type SubagentRow = SubagentEntry & {
 export declare function catalogEntries(catalog: readonly SubagentCatalogEntry[]): SubagentEntry[];
 /** Durable listing is authoritative for lineage; runtime ownership only qualifies active status. */
 export declare function projectSubagents(entries: readonly SubagentEntry[], ctx: Context, main: Agent): SubagentRow[];
+/**
+ * The live main Session's direct-child catalog, read as 0.3's `listChildren` reads a live parent (the runtime method
+ * is gone; `listDescendants` walks every child catalog and turns an unreadable one into a diagnostic). A missing or
+ * failed projection throws, which the refresh reports as an unavailable list.
+ */
+export declare function directChildCatalog(ctx: Context, main: Agent): readonly SubagentCatalogEntry[];
+/**
+ * Display label of a subagent: its direct-child catalog label beside its id, else the id alone (a deeper
+ * descendant, an unlabelled child, or an unreadable catalog).
+ */
+export declare function subagentLabel(ctx: Context, main: Agent, subject: Agent): string;
 /** A separate component tree; its events never pass through the main transcript reducer. */
 export declare class ChildTranscript extends Container {
     readonly childId: SessionId;

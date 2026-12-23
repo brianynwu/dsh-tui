@@ -2,12 +2,12 @@
  * Model-selection sub-controller for the interactive chat channel: the queued
  * `/model` command, the keyboard model selector overlay with reasoning-effort
  * selection, and resolution of the selected model's context window. Owns the
- * context-window cache the prompt and status views read; the caller owns the
- * shared {@link ModelSelectionRef}.
+ * context-window cache the prompt and status views read. Picks are recorded
+ * through the Agent's {@link Model}, so they are durable per session.
  * @module @deepseek-ai/dsh-tui/chat/model-command
  */
 
-import type { ModelSelection, ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+import type { Agent, Model, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { errorChain, LlmError, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { TuiOverlaySession } from '../extension/types.ts'
 import { displayText } from '../components/text.ts'
@@ -21,10 +21,40 @@ import {
 } from '../components/dialogs.ts'
 import type { ChannelNotice, ChatChannelDeps } from './channel.ts'
 
+/** Notice the composer shows when a message needs a route and no model is selected. */
+export const NO_MODEL_NOTICE = 'No model selected; choose one with /model.'
+
+/**
+ * The provider and model the next step runs on, which `@session` previews are sized for.
+ * @param model - the driven Agent's model.
+ * @returns the route, or undefined when no model is selected.
+ */
+export function nextStepRoute(model: Pick<Model, 'current'>): { provider: string, model: string } | undefined {
+  const selected = model.current()
+  return selected === undefined ? undefined : { provider: selected.provider, model: selected.model }
+}
+
+/**
+ * Fill an unset route from the host's published default (`modelProviderDefault`) through the Agent's live
+ * options, the model's last fallback. It never calls `select`: a host default is not the session's choice, so
+ * nothing is recorded, and a later `/model` pick wins.
+ * @param agent - the driven Agent.
+ * @param published - the host's `{ provider, model }` context value, if any.
+ * @returns whether the options now carry the default.
+ */
+export function seedHostDefault(agent: Pick<Agent, 'model' | 'options'>, published: unknown): boolean {
+  if (agent.model.current() !== undefined) return false
+  const dflt = published as { provider?: unknown, model?: unknown } | null | undefined
+  if (typeof dflt?.provider !== 'string' || typeof dflt.model !== 'string') return false
+  agent.options.provider = dflt.provider
+  agent.options.model = dflt.model
+  return true
+}
+
 /** Collaborators the model controller needs from the chat channel. */
 export interface ModelControllerDeps extends ChatChannelDeps, ChannelNotice {
-  /** Shared selected-target handle owned by the channel. */
-  readonly target: ModelSelectionRef
+  /** The driven Agent's model: the next step's route and its recorded picks. */
+  readonly model: Model
 }
 
 /** Model-selection controller for one chat channel. */
@@ -47,11 +77,11 @@ type ContextResolution =
 
 /**
  * Build the model-selection controller for one chat channel.
- * @param deps - channel collaborators and shared target handle.
+ * @param deps - channel collaborators and the Agent's model.
  * @returns the controller wired to the channel's overlay and prompt views.
  */
 export function createModelController(deps: ModelControllerDeps): ModelController {
-  const { ctx, resolved, palette, overlayManager, target } = deps
+  const { ctx, resolved, palette, overlayManager, model } = deps
   let contextWindow: number | undefined
   let contextResolution: Promise<ContextResolution> | undefined
   let modelOverlay: TuiOverlaySession | undefined
@@ -104,30 +134,35 @@ export function createModelController(deps: ModelControllerDeps): ModelControlle
   // once resolved. The disposer rides the channel's detachListeners() through
   // detach(), matching the sibling listeners.
   const disposeAdapterListener = ctx.on('llm/adapters-updated', () => {
-    if (deps.isDisposed() || contextResolved || target.current === undefined) return
-    resolveContextWindow(target.current)
+    const current = model.current()
+    if (deps.isDisposed() || contextResolved || current === undefined) return
+    resolveContextWindow(current)
   })
-  resolveContextWindow(target.current)
+  resolveContextWindow(model.current())
 
   const selectModel = (
     selected: ModelChoice,
     explicitReasoning?: { effort: ReasoningEffortId | undefined },
   ): void => {
-    const sameRoute = target.current?.provider === selected.provider && target.current.model === selected.model
+    const current = model.current()
+    const sameRoute = current?.provider === selected.provider && current.model === selected.model
     const reasoningEffort = explicitReasoning === undefined
-      ? (sameRoute ? target.current?.reasoningEffort ?? selected.reasoning?.defaultEffort : selected.reasoning?.defaultEffort)
+      ? (sameRoute ? current?.reasoningEffort ?? selected.reasoning?.defaultEffort : selected.reasoning?.defaultEffort)
       : explicitReasoning.effort
-    if (sameRoute && target.current?.reasoningEffort === reasoningEffort) {
-      const reasoning = targetReasoningLabel(selected, reasoningEffort)
-      deps.appendNotice(`Model is already ${targetLabel(selected)}${reasoning === undefined ? '' : ` with reasoning effort ${displayText(reasoning)}`}.`)
-      return
-    }
-    target.current = {
+    const selection: ModelSelection = {
       provider: selected.provider,
       model: selected.model,
       ...reasoningEffort === undefined ? {} : { reasoningEffort },
     }
-    resolveContextWindow(target.current)
+    // Recorded even when it repeats the current route: a route from the options fallback (the host default) is
+    // not the session's choice yet, and `select` drops a repeat of a recorded one.
+    model.select(selection)
+    if (sameRoute && current?.reasoningEffort === reasoningEffort) {
+      const reasoning = targetReasoningLabel(selected, reasoningEffort)
+      deps.appendNotice(`Model is already ${targetLabel(selected)}${reasoning === undefined ? '' : ` with reasoning effort ${displayText(reasoning)}`}.`)
+      return
+    }
+    resolveContextWindow(selection)
     const reasoning = targetReasoningLabel(selected, reasoningEffort)
     deps.appendNotice([
       `Model selected: ${targetLabel(selected)}.`,
@@ -137,7 +172,8 @@ export function createModelController(deps: ModelControllerDeps): ModelControlle
   }
 
   const showModelSelector = (choices: readonly ModelChoice[]): void => {
-    const current = target.current === undefined ? 'unset' : targetLabel(target.current)
+    const selected = model.current()
+    const current = selected === undefined ? 'unset' : targetLabel(selected)
     if (choices.length === 0) {
       deps.appendNotice(`Current model: ${current}\nNo models are advertised by registered providers.`, 'warning')
       return
@@ -146,7 +182,7 @@ export function createModelController(deps: ModelControllerDeps): ModelControlle
     const session = overlayManager.open({
       create: () => new ModelDialog(
         choices,
-        target.current,
+        selected,
         resolved.maxModelOptions,
         palette,
         (selection: ModelDialogSelection) => {
@@ -170,7 +206,7 @@ export function createModelController(deps: ModelControllerDeps): ModelControlle
   }
 
   const handleModelCommand = async (raw: string): Promise<void> => {
-    const choices = await readModelChoices(ctx, target.current)
+    const choices = await readModelChoices(ctx, model.current())
     if (deps.isDisposed()) return
     const argument = raw.trim()
     if (argument === '') {

@@ -6,7 +6,7 @@
  */
 import { type Component, type Focusable } from '@earendil-works/pi-tui';
 import type { Context } from '@deepseek-ai/cordis';
-import { type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent';
+import { type ModelSelection } from '@deepseek-ai/dsh-agent';
 import type { LlmModelReasoningInfo, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { SessionRecord } from '@deepseek-ai/dsh-session-query';
@@ -47,12 +47,6 @@ export declare function compactTargetLabel(target: ModelSelection): string;
  * @returns The effort's display name, `Default`, or `undefined` when the model has no reasoning metadata.
  */
 export declare function targetReasoningLabel(choice: ModelChoice, effort: ReasoningEffortId | undefined): string | undefined;
-/**
- * Derive the agent's initial LLM target from its logged request header or options.
- * @param agent - The driven agent.
- * @returns The initial target, or `undefined` when unset.
- */
-export declare function initialTarget(agent: Agent): ModelSelection | undefined;
 /**
  * List every advertised model across registered providers, appending the current
  * target when a provider does not advertise it.

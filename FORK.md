@@ -11,8 +11,41 @@ The community successor `@deepseek-harness-tui/dsh-tui` (a pi-Ink port) changed 
 session** on every switch (pi-agent-core `Session Tree` semantics). That is incompatible with dsh-core /
 Olympus, whose model swap is **in-place** (`session.selectModel` / a `ModelSelectionRef` mutation, same
 session continues). This fork keeps the original's dsh-core-native **in-place** model selection
-(`src/chat/model-command.ts`: mutates `target.current`, "New steps will use it", no fork/reseed) and is an
+(`src/chat/model-command.ts`: `agent.model.select()` on the same session, "New steps will use it", no
+fork/reseed) and is an
 **in-process cordis `--profile` bundle** — so it composes with a launcher's `--patch` overlays natively.
+
+## dsh 0.3.0-rc.4 line, pi-tui 1.11.0 (2026-12-23)
+
+Peers move to the 0.3.0-rc.4 lockstep: every `@deepseek-ai/dsh*` peer, devDep and `overrides` value is exact
+`0.3.0-rc.4`; the vendor peers take `cordis ~4.2.1`, `cordis-plugin-loader ~1.2.1`, `schemastery ~3.20.1`, exact in
+devDeps and `overrides`. `@earendil-works/pi-tui` 1.5.0 → 1.11.0; `marked` stays 18.0.11 (one copy). The lock is a
+fresh resolve. Foundry cycle `dep-bump-2612-20261222-f10c`. Changes, each proven by `tsc` + tests:
+- **API reshapes.** `subagents.ts` reads ownership through `ctx.subagents.rootOf` and the direct-child catalog from
+  the live main session's `subagentCatalog` projection (`isOwnedBy`/`listChildren` are gone). `resume.ts` reads titles
+  from `getProjectionsFromCache`, else folds the log (a cold scan no longer warms the cache). cordis 4.2 renames:
+  `Impl.ctx.fiber`, `ctx[Context.root]`.
+- **The TUI starts its own agent.** 0.3's agent-loop ignores its `agents` config, so `mountTui` creates
+  (`ctx.agents.create`) or resumes (`ctx.agents.resume`) the root agent itself, as upstream `dsh-headless` does, with a
+  startup signal that plugin disposal aborts; the model-switch notice installs in `setup`. Same identity rules, same
+  failure line, exit 1. `cordis.patch.yml` drops its `agent-loop` row.
+- **Model picks are durable per session.** `/model` calls `agent.model.select()`, which records `model/selection`; a
+  resume continues with the pick. The host-default seed writes the root agent's live options only when nothing is
+  recorded and never calls `select()`. A message with `@session` references and no model at all is refused locally
+  ("No model selected; choose one with /model.") with the input restored, since 0.3's `prepare` needs a route.
+- **Terminal approval answerer** (`src/chat/approval.ts`). 0.3 asks for tool and sandbox-escalation approval on the
+  `approval/request` waterfall. The TUI claims each request and shows one dialog at a time through the overlay
+  manager. Focus starts on Reject; the only grant is a focus move then Enter on "Allow once"; Esc rejects; a withdrawn
+  request is `cancelled`; shutdown or an overlay failure is `unavailable`. Esc on an active dialog never cancels the
+  running turn (`composerAction`'s modal guard).
+- **L-248.** `composerAction` drops key releases, so a kitty Esc release no longer cancels a turn; the hint row copies
+  `super.render` before writing row 0.
+- **`dep_decisions.toml`** drops the nine 0.2.1-rc.5 rows (undici, zod: gone from the lock) and records picomatch 4.0.7
+  GHSA-fc5q-39xc-vjpf (withdrawn upstream; dev-only) as `not_affected` (record:
+  `cycles/dep-bump-2612-20261222-f10c/exposure.md`).
+
+`lib/` rebuilds byte-identically (`npm ci --ignore-scripts && npm run build`); `sha256(lib/index.js)` = `7dbeb237…`.
+vitest 196/196.
 
 ## dsh 0.2.1-rc.5 line, pi-tui 1.5.0 (2026-11-04)
 

@@ -7,22 +7,12 @@
 
 # ── base rows this surface overrides ────────────────────────────────────────
 
-# `main` is the agent the TUI drives. Its exact session identity (fresh UUID or
-# --resume) is provided by the tui-startup row through the
-# configuredAgentIdentities slot; `inject` makes this row wait for it.
-#
-# NO hardcoded provider/model: the TUI shell COMPOSES with the host's model-provider
-# plugin (high cohesion, loose coupling) rather than pinning a default here. `main`'s
-# provider/model are supplied by the host through the `agent/request` waterfall (the
-# loop blesses an options-empty agent bound entirely via that seam) and chosen at
-# runtime by the in-TUI `/model` command. A deployment that wants a standalone default
-# re-patches this row with provider/model in its own profile/overlay.
-- id: agent-loop
-  inject: [tuiStartup]
-  config:
-    agents:
-      - id: main
-        cwd: !!js process.cwd()
+# The TUI creates or resumes its root agent itself (dsh 0.3's agent-loop
+# ignores configured `agents`), so the base agent-loop row stands unpatched.
+# No provider/model is pinned: a session's route is what `/model` recorded,
+# else its last request, else a host default the TUI seeds into the agent's
+# options without recording it. A deployment that wants a standalone default
+# publishes `modelProviderDefault` from its own profile or overlay.
 
 # Full thinking at max effort on every request. Key and endpoint stay
 # unconfigured here: both resolve per request from the `llm-deepseek:`
@@ -35,7 +25,7 @@
 # ── TUI-only rows ───────────────────────────────────────────────────────────
 
 - insert:
-    # Command-line intake and session identity for the rows above.
+    # Command-line intake and the root agent's session identity.
     - id: tui-startup
       name: '@brianynwu/dsh-tui/startup'
 
@@ -63,8 +53,8 @@
     - id: tui-prompt
       name: '@brianynwu/dsh-tui/prompt'
 
-    # The TUI renders exactly the agent the agent-loop row bound, so it reads
-    # the same startup-owned identity rather than restating one.
+    # The TUI creates or resumes its root agent under the startup-owned
+    # identity and renders exactly that agent.
     - id: tui
       name: '@brianynwu/dsh-tui'
       inject: [tuiStartup, permissionPresets, subagents]

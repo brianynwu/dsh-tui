@@ -18,13 +18,12 @@ import {
   type TerminalColorScheme,
 } from '@earendil-works/pi-tui'
 import type { EditorTheme } from './vendor/editor.ts'
-import { Service, type Context, type Fiber, type FiberState } from '@deepseek-ai/cordis'
+import { Context, Service, type Fiber, type FiberState } from '@deepseek-ai/cordis'
 import {
   assembleContextFor,
   installModelSelection,
   type Agent,
   type AssistantStreamFrame,
-  type ModelSelectionRef,
   type AgentStatus,
 } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
@@ -106,10 +105,10 @@ import {
   type ReasoningFold,
 } from './config.ts'
 import { applyDetailsArguments, createQuietCommand, nextContextVisibility, nextReasoningFold, nextToolCardVisibility, type TranscriptView } from './chat/details.ts'
-import { TuiKeymap } from './chat/keymap.ts'
+import { TuiKeymap, cancelRunningTurn, composerAction } from './chat/keymap.ts'
 import { createPermissionModeController, type PermissionModeController } from './chat/permission-mode.ts'
 import { HistoryStore } from './chat/history-store.ts'
-import { createSubagentSwitcher, type SubagentSwitcher } from './chat/subagents.ts'
+import { createSubagentSwitcher, subagentLabel, type SubagentSwitcher } from './chat/subagents.ts'
 import { ChildViewKeys } from './components/child-view-keys.ts'
 import { AgentsBrowser } from './chat/agents-browser.ts'
 import { ChildViewSlot } from './chat/child-view.ts'
@@ -130,7 +129,6 @@ import {
   formatDiagnosticCount,
   formatDiagnosticNumber,
   formatDiagnosticTime,
-  initialTarget,
   StatusCardComponent,
   PromptContextComponent,
   targetLabel,
@@ -157,9 +155,13 @@ import {
 import { SteeringHistory } from './chat/steering.ts'
 import {
   createModelController,
+  nextStepRoute,
+  NO_MODEL_NOTICE,
+  seedHostDefault,
   type ModelController,
 } from './chat/model-command.ts'
 import { createQuestionQueue } from './chat/questions.ts'
+import { createApprovalAnswerer } from './chat/approval.ts'
 import { createResumeController } from './chat/resume.ts'
 import { buildTuiLayout } from './chat/layout.ts'
 import type { TuiRuntime } from './runtime.ts'
@@ -419,7 +421,11 @@ export function createTuiChat(
   const commandControllers = new Set<AbortController>()
   const referenceControllers = new Set<AbortController>()
   let tuiServiceFiber: Fiber | undefined
-  const target: ModelSelectionRef = { current: initialTarget(agent), assembled: undefined }
+  /** The model line's label: the next step's route, or "model unset". */
+  const modelLabel = (): string => {
+    const selected = agent.model.current()
+    return selected === undefined ? 'model unset' : compactTargetLabel(selected)
+  }
   // `updatePromptValues` (defined below) closes over the model controller, but
   // the controller needs `appendNotice`/`overlayManager`, defined after that
   // closure. Declare here, assign once after those exist, and defer the first
@@ -538,7 +544,7 @@ export function createTuiChat(
         { label: 'CWD', value: formattedCwd },
         { label: 'Branch', value: branch === undefined ? undefined : displayText(branch) },
         { label: 'Session ID', value: displayText(agent.session.id) },
-        { label: 'Model', value: displayText(target.current === undefined ? 'model unset' : compactTargetLabel(target.current)) },
+        { label: 'Model', value: displayText(modelLabel()) },
       ],
     })
   }
@@ -548,7 +554,7 @@ export function createTuiChat(
     gitValue.set(branch === undefined ? undefined : palette.dim(` (${displayText(branch)})`))
     const rate = cacheHitRate(tokens)
     const usage = `↑${formatTokens(tokens.input)} ↓${formatTokens(tokens.output)}`
-    modelValue.set(`  ${palette.dim(displayText(target.current === undefined ? 'model unset' : compactTargetLabel(target.current)))}`)
+    modelValue.set(`  ${palette.dim(displayText(modelLabel()))}`)
     permissionValue.set(permissionController.label())
     tokenValue.set(`  ${palette.dim(rate === undefined ? usage : `${usage}  cache ${rate}%`)}`)
     const contextWindow = modelController.contextWindow()
@@ -770,8 +776,6 @@ export function createTuiChat(
     isDisposed: () => disposed,
   })
 
-  const disposeTargetListeners = installModelSelection(agent.ctx, target)
-
   permissionController = createPermissionModeController(
     ctx.permissionPresets,
     agent.session,
@@ -785,31 +789,28 @@ export function createTuiChat(
     resolved,
     palette,
     overlayManager,
-    target,
+    model: agent.model,
     appendNotice,
     requestRender,
     isDisposed,
   })
   updatePromptValues()
 
-  // Seed the initial model selection from the host's model-provider plugin when nothing else bound it (empty
-  // agent options + no logged header ⇒ `initialTarget` returned undefined ⇒ "model unset"). A TUI shell composes
+  // Seed the initial model from the host's model-provider plugin when nothing else bound it (no recorded
+  // selection, no logged header, empty agent options ⇒ `agent.model.current()` is undefined). A TUI shell composes
   // with the host's default rather than hardcoding one: the host publishes `{provider, model}` under the
   // `modelProviderDefault` context value (`ctx.provide`), which we read here. The publisher is a `--patch` plugin
   // that may activate BEFORE this synchronous mount (seed now) OR AFTER it (re-seed on `llm/adapters-updated`,
   // which its `registerAdapter` emits right after it provides the value). A later `/model` pick still wins — this
-  // only ever fills an unset selection. `{{model}}` resolves on the next assembly once `target.current` is set.
-  const seedHostDefault = (): void => {
-    if (target.current !== undefined) return
-    const dflt = ctx.get('modelProviderDefault', false) as { provider?: unknown, model?: unknown } | undefined
-    if (dflt === undefined || typeof dflt.provider !== 'string' || typeof dflt.model !== 'string') return
-    target.current = { provider: dflt.provider, model: dflt.model }
+  // only ever fills an unset selection, and records nothing (`seedHostDefault`).
+  const applyHostDefault = (): void => {
+    if (!seedHostDefault(agent, ctx.get('modelProviderDefault', false))) return
     modelController.resetContextResolution()
     updatePromptValues()
     requestRender()
   }
-  seedHostDefault()
-  const disposeHostDefault = ctx.on('llm/adapters-updated', () => seedHostDefault())
+  applyHostDefault()
+  const disposeHostDefault = ctx.on('llm/adapters-updated', () => applyHostDefault())
 
   const renderStatus = (): void => {
     streaming?.invalidate()
@@ -1310,6 +1311,17 @@ export function createTuiChat(
     },
   })
 
+  const approvals = createApprovalAnswerer({
+    ctx,
+    resolved,
+    palette,
+    overlayManager,
+    requestRender,
+    isDisposed,
+    writeTerminal: bytes => { runtime.terminal.write(bytes) },
+    agentLabel: subject => subject === agent ? 'main' : subagentLabel(ctx, agent, subject),
+  })
+
   const resume = createResumeController({
     ctx,
     agent,
@@ -1322,7 +1334,7 @@ export function createTuiChat(
     // terminal fiber states still exclude failed, closing, and closed providers.
     sessionQuery: () => {
       const implementation = ctx.reflect._getImpl('sessionQuery', false)
-      if (implementation === undefined || implementation.fiber.state >= FIBER_FAILED) return undefined
+      if (implementation === undefined || implementation.ctx.fiber.state >= FIBER_FAILED) return undefined
       return ctx.get('sessionQuery', false)
     },
     ui,
@@ -1350,6 +1362,7 @@ export function createTuiChat(
       await overlayManager.dispose()
       modelController.clearOverlay()
       questions.unregister()
+      approvals.unregister()
       await runtime.terminal.drainInput(100, 20)
       // preserveScreen: exit the alt-buffer WITHOUT dumping the whole rendered
       // transcript into the shell (the default stop() dumps it; the launcher
@@ -1540,12 +1553,13 @@ export function createTuiChat(
     const turns = events.filter(event => event.type === 'turn/start').length
     const steps = events.filter(event => event.type === 'step/start').length
     const toolCalls = events.filter(event => event.type === 'tool/call').length
-    const model = target.current === undefined ? 'unset' : displayText(targetLabel(target.current))
-    const effort = target.current === undefined
+    const selected = agent.model.current()
+    const model = selected === undefined ? 'unset' : displayText(targetLabel(selected))
+    const effort = selected === undefined
       ? 'unset'
-      : target.current.reasoningEffort === undefined
+      : selected.reasoningEffort === undefined
         ? 'default'
-        : displayText(target.current.reasoningEffort)
+        : displayText(selected.reasoningEffort)
     const groups: readonly (readonly StatusCardRow[])[] = [
       [
         ['Session', displayText(agent.session.id)],
@@ -1931,6 +1945,13 @@ export function createTuiChat(
       appendNotice('Session reference capability unavailable.', 'error')
       return
     }
+    // Previews are sized for the next step's route; with none the turn could not run, so keep the input.
+    const route = nextStepRoute(agent.model)
+    if (route === undefined) {
+      restoreSubmittedInput()
+      appendNotice(NO_MODEL_NOTICE, 'warning')
+      return
+    }
     const controller = new AbortController()
     referenceControllers.add(controller)
     editor.disableSubmit = true
@@ -1938,6 +1959,7 @@ export function createTuiChat(
       agent,
       [{ type: 'text', text: parsed.text }],
       parsed.references,
+      route,
       controller.signal,
     ).then((prepared) => {
       if (disposed) return
@@ -1959,9 +1981,7 @@ export function createTuiChat(
   }
 
   const removeInputListener = ui.addInputListener((data) => {
-    if (overlayManager.hasActiveOverlay()) return undefined
-    if (childViewKeys.focused) return undefined
-    const action = keymap.resolve(data)
+    const action = composerAction(keymap, data, overlayManager.hasActiveOverlay() || childViewKeys.focused)
     if (action === undefined) return undefined
     switch (action) {
       case 'cards': showCards(); break
@@ -1970,8 +1990,7 @@ export function createTuiChat(
       case 'context': setContextVisibility(nextContextVisibility(contextVisibility)); break
       case 'redraw': ui.invalidate(); ui.requestRender(true); break
       case 'cancel':
-        if (agent.status !== 'running') return undefined
-        agent.cancel({ kind: 'user' })
+        if (!cancelRunningTurn(agent)) return undefined
         break
       case 'interruptOrExit':
         if (agent.status === 'running') agent.cancel({ kind: 'user' })
@@ -2101,7 +2120,6 @@ export function createTuiChat(
     disposeStatus()
     disposeError()
     disposeAgent()
-    disposeTargetListeners()
     disposeHostDefault()
     modelController.detach()
   }
@@ -2164,6 +2182,7 @@ export function createTuiChat(
     )
     clearStatus()
     questions.unregister()
+    approvals.unregister()
     // start() can throw AFTER alt-screen activation — exit the alt-buffer; reset
     // SGR (preserveScreen skips it) so the shell is not left with the themed
     // background active. See the shutdown() site for the full rationale.
@@ -2196,43 +2215,34 @@ export function createTuiChat(
 }
 
 /**
- * Open the pi-tui channel once its configured agent exists.
+ * Create or resume the root agent under the startup identity, then open the
+ * pi-tui channel on it. dsh 0.3's agent-loop no longer starts configured
+ * agents, so the TUI owns its root agent as dsh-headless does; the model-switch
+ * notice joins in setup, before the agent is published.
  *
- * @param ctx - Context supplying the agent registry, tools, and event stream.
+ * @param ctx - Context supplying the agent registry, startup identity, tools, and event stream.
  * @param config - Target agent and presentation configuration.
  * @param runtime - Terminal and process-exit boundary.
  */
 export function mountTui(ctx: Context, config: Config, runtime: TuiRuntime): void {
   const sessionId = SessionId(config.sessionId ?? 'main')
-  const matchesConfiguredIdentity = (agent: Agent): boolean =>
-    agent.id === sessionId && ctx.agents.roots().includes(agent)
-  let settled = false
-
-  const stopWaiting = (): void => {
-    disposeCreated()
-    disposeFailure()
-  }
-  const start = (agent: Agent): void => {
-    if (settled || !matchesConfiguredIdentity(agent)) return
-    settled = true
-    stopWaiting()
+  const startup = new AbortController()
+  ctx.effect(() => () => { startup.abort() }, 'ui-tui startup')
+  const setup = (agentCtx: Context): void => { installModelSelection(agentCtx) }
+  const started = ctx.get('tuiStartup')?.resume === true
+    ? ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: {}, setup, signal: startup.signal })
+    : ctx.agents.create({ sessionId, meta: { cwd: process.cwd() }, agentOptions: {}, setup, signal: startup.signal })
+  started.then(() => {
+    if (startup.signal.aborted) return
     ctx.effect(() => {
       const controller = createTuiChat(ctx, config, runtime)
       return () => controller.dispose()
     }, 'ui-tui')
-  }
-  const fail = (failedSessionId: SessionId, error: unknown): void => {
-    if (settled || failedSessionId !== sessionId) return
-    settled = true
-    stopWaiting()
+  }, (error: unknown) => {
+    if (startup.signal.aborted) return
     runtime.terminal.write(displayText(`ui-tui: session "${sessionId}" failed to start: ${errorChain(error)}\n`))
     runtime.exit(1)
-  }
-
-  const disposeCreated = ctx.on('agent/created', ({ agent }) => { start(agent); return undefined })
-  const disposeFailure = ctx.on('agent-loop/config-start-failed', ({ sessionId: failedSessionId, error }) => fail(failedSessionId, error))
-  const existing = ctx.agents.roots().find(agent => agent.id === sessionId)
-  if (existing !== undefined) start(existing)
+  })
 }
 
 const ROOT_DISPOSE_TIMEOUT_MS = 5_000
@@ -2255,7 +2265,7 @@ export function disposeRootAndExit(
     exit(code)
   }
   const timeout = setTimeout(exitOnce, ROOT_DISPOSE_TIMEOUT_MS)
-  void ctx.root.fiber.dispose().then(
+  void ctx[Context.root].fiber.dispose().then(
     () => { clearTimeout(timeout); exitOnce() },
     () => { clearTimeout(timeout); exitOnce() },
   )

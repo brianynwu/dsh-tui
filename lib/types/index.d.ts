@@ -4,7 +4,7 @@
  * keyboard-driven user-interaction dialogs without owning agent lifecycle.
  * @module @deepseek-ai/dsh-tui
  */
-import { Service, type Context } from '@deepseek-ai/cordis';
+import { Context, Service } from '@deepseek-ai/cordis';
 import { type Agent } from '@deepseek-ai/dsh-agent';
 import type { TuiOverlayRequest, TuiOverlaySession } from './extension/types.ts';
 import { type Config } from './config.ts';
@@ -63,9 +63,12 @@ export interface TuiController {
  */
 export declare function createTuiChat(ctx: Context, config: Config, runtime: TuiRuntime): TuiController;
 /**
- * Open the pi-tui channel once its configured agent exists.
+ * Create or resume the root agent under the startup identity, then open the
+ * pi-tui channel on it. dsh 0.3's agent-loop no longer starts configured
+ * agents, so the TUI owns its root agent as dsh-headless does; the model-switch
+ * notice joins in setup, before the agent is published.
  *
- * @param ctx - Context supplying the agent registry, tools, and event stream.
+ * @param ctx - Context supplying the agent registry, startup identity, tools, and event stream.
  * @param config - Target agent and presentation configuration.
  * @param runtime - Terminal and process-exit boundary.
  */

@@ -101,6 +101,44 @@ describe('HintEditor empty-state placeholder', () => {
   })
 })
 
+describe('HintEditor render copy (pi-tui 1.11)', () => {
+  it('(d3) the placeholder never writes into the array Editor.render returned', () => {
+    const he = new HintEditor(makeTui(), theme, { paddingX: 1, frame: 'none', prompt: PROMPT })
+    he.hint = 'type a message'
+    he.hintPrefix = '> '
+    const base = Editor.prototype.render.call(he, 40)
+    const before = [...base]
+    const spy = Object.getPrototypeOf(HintEditor.prototype) as Editor
+    const original = spy.render
+    spy.render = function (this: Editor) { return base }
+    try {
+      const out = he.render(40)
+      expect(stripAnsi(out[0] ?? '')).toContain('type a message')
+      expect(out).not.toBe(base)
+      expect(base).toEqual(before)
+    } finally {
+      spy.render = original
+    }
+  })
+
+  it('(d4) a width narrower than the hint truncates it inside the row', () => {
+    const he = new HintEditor(makeTui(), theme, { paddingX: 1, frame: 'none', prompt: PROMPT })
+    he.hint = 'type a message to start'
+    he.hintPrefix = '> '
+    const line0 = stripAnsi(he.render(10)[0] ?? '')
+    expect(line0.length).toBeLessThanOrEqual(10)
+    expect(line0).toContain('> type')
+    expect(line0).not.toContain('start')
+  })
+
+  it('(d5) with content present the rows pass through unchanged', () => {
+    const he = new HintEditor(makeTui(), theme, { paddingX: 1, frame: 'none', prompt: PROMPT })
+    he.hint = 'type a message'
+    he.setText('real input')
+    expect(he.render(40)).toEqual(Editor.prototype.render.call(he, 40))
+  })
+})
+
 // Regression tests for the three pre-existing upstream editor defects (see the
 // src/vendor/editor.ts header). Each FAILS on the pre-fix renderer and passes
 // after the fix.

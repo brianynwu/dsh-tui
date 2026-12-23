@@ -42,10 +42,50 @@ export function projectSubagents(entries: readonly SubagentEntry[], ctx: Context
   return entries.map(entry => {
     if (entry.kind !== 'child') return entry
     const live = ctx.agents.get(entry.id)
-    return live !== undefined && ctx.agents.isOwnedBy(entry.id, main)
+    return live !== undefined && runsUnder(ctx, live, main)
       ? { ...entry, execution: live.status }
       : entry
   })
+}
+
+/**
+ * Whether a live catalog child runs under `main`'s runtime tree. 0.3 drops `AgentRegistry.isOwnedBy`; for a direct
+ * catalog child, the subagent runtime's root is the same relation, and `rootOf` throws when the child has no active
+ * runtime owner.
+ */
+function runsUnder(ctx: Context, live: Agent, main: Agent): boolean {
+  try {
+    return ctx.subagents.rootOf(live) === main
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The live main Session's direct-child catalog, read as 0.3's `listChildren` reads a live parent (the runtime method
+ * is gone; `listDescendants` walks every child catalog and turns an unreadable one into a diagnostic). A missing or
+ * failed projection throws, which the refresh reports as an unavailable list.
+ */
+export function directChildCatalog(ctx: Context, main: Agent): readonly SubagentCatalogEntry[] {
+  const snapshot = ctx.sessionProjections.getProjections(main.session, ['subagentCatalog'])
+  if ('error' in snapshot) throw snapshot.error
+  const catalog = snapshot.values.subagentCatalog
+  if (catalog === undefined) throw new Error('dsh-tui: the subagentCatalog projection is not registered')
+  return catalog
+}
+
+/**
+ * Display label of a subagent: its direct-child catalog label beside its id, else the id alone (a deeper
+ * descendant, an unlabelled child, or an unreadable catalog).
+ */
+export function subagentLabel(ctx: Context, main: Agent, subject: Agent): string {
+  let label: string | undefined
+  try {
+    label = directChildCatalog(ctx, main).find(entry => entry.id === subject.id)?.label
+  } catch {
+    // A display label never fails the request that needs it.
+  }
+  return label === undefined ? subject.id : `${label} (${subject.id})`
 }
 
 /** A separate component tree; its events never pass through the main transcript reducer. */
@@ -375,7 +415,7 @@ export function createSubagentSwitcher(deps: SubagentSwitcherDeps): SubagentSwit
     const abort = new AbortController()
     refreshAbort = abort
     try {
-      const listed = catalogEntries(await ctx.subagents.listChildren(main.session.id, abort.signal))
+      const listed = catalogEntries(directChildCatalog(ctx, main))
       if (disposed || abort.signal.aborted) return
       entries = listed
       const ids = new Set(listed.filter(row => row.kind === 'child').map(row => row.id))

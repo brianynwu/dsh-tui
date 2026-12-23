@@ -18,8 +18,12 @@ const childId = SessionId('child-1')
 const main = { id: mainId, session: { id: mainId }, status: 'idle' } as Agent
 const child = { id: childId, status: 'running' } as Agent
 const row: SubagentEntry = { kind: 'child', id: childId, mode: 'one-shot', label: 'research' }
-/** The raw parent-catalog row `listChildren` returns since 0.1.7. */
+/** The raw parent-catalog row the live main Session's `subagentCatalog` projection holds. */
 const entry: SubagentCatalogEntry = { id: childId, createdAt: 1, mode: 'one-shot', label: 'research' }
+/** The main Session's projection reader, serving `catalog()` as its `subagentCatalog`. */
+const catalogOf = (catalog: () => readonly SubagentCatalogEntry[]) => ({
+  getProjections: () => ({ values: { subagentCatalog: catalog() } }),
+})
 const palette = createPalette(false)
 const observation = (id: SessionId, events: readonly SessionEvent[] = [], isSeeded = false,
   parentSession: SessionId = mainId, origin: 'subagent' | 'other' = 'subagent'): SessionObservation => ({
@@ -33,9 +37,12 @@ const event = (seq: number, text: string): SessionEvent => ({
 describe('direct-child projection and picker', () => {
   it('keeps durable child and diagnostic rows distinct and does not call an unowned child active', () => {
     const diagnostic: SubagentListEntry = { kind: 'diagnostic', id: SessionId('bad'), reason: 'corrupt' }
-    const ctx = { agents: { get: () => child, isOwnedBy: () => true } } as unknown as Context
+    const ctx = { agents: { get: () => child }, subagents: { rootOf: () => main } } as unknown as Context
     expect(projectSubagents([row, diagnostic], ctx, main)).toEqual([{ ...row, execution: 'running' }, diagnostic])
-    const unowned = { agents: { get: () => child, isOwnedBy: () => false } } as unknown as Context
+    const unowned = {
+      agents: { get: () => child },
+      subagents: { rootOf: () => { throw new Error('no active runtime owner') } },
+    } as unknown as Context
     expect(projectSubagents([row], unowned, main)).toEqual([row])
   })
 
@@ -134,8 +141,9 @@ describe('read-only child transcript and provenance', () => {
     const observeSession = vi.fn().mockImplementation(() =>
       observeSession.mock.calls.length === 1 ? Promise.resolve(observation(childId)) : deferred.promise)
     const ctx = {
-      agents: { get: () => child, isOwnedBy: () => true },
-      subagents: { listChildren: async () => [entry] },
+      agents: { get: () => child },
+      subagents: { rootOf: () => main },
+      sessionProjections: catalogOf(() => [entry]),
       get: () => ({ observeSession }), on,
     } as unknown as Context
     const views: unknown[] = []
@@ -179,8 +187,9 @@ describe('read-only child transcript and provenance', () => {
           : id === badOriginId ? observation(id, [], false, mainId, 'other')
             : observation(id)))
     const ctx = {
-      agents: { get: () => child, isOwnedBy: () => true },
-      subagents: { listChildren: async () => listed },
+      agents: { get: () => child },
+      subagents: { rootOf: () => main },
+      sessionProjections: catalogOf(() => listed),
       get: () => ({ observeSession }), on: () => () => {},
     } as unknown as Context
     const switcher = createSubagentSwitcher({
@@ -204,8 +213,9 @@ describe('read-only child transcript and provenance', () => {
     const observeSession = vi.fn().mockImplementation(() =>
       observeSession.mock.calls.length === 1 ? delayed.promise : Promise.resolve(observation(childId, [], true)))
     const ctx = {
-      agents: { get: () => child, isOwnedBy: () => true },
-      subagents: { listChildren: async () => listed },
+      agents: { get: () => child },
+      subagents: { rootOf: () => main },
+      sessionProjections: catalogOf(() => listed),
       get: () => ({ observeSession }), on: () => () => {},
     } as unknown as Context
     const switcher = createSubagentSwitcher({
@@ -238,8 +248,8 @@ describe('read-only child transcript and provenance', () => {
         [Symbol.dispose]: vi.fn(),
       } as unknown as SessionObservation))
     const ctx = {
-      agents: { get: () => undefined, isOwnedBy: () => false },
-      subagents: { listChildren: async () => listed },
+      agents: { get: () => undefined },
+      sessionProjections: catalogOf(() => listed),
       get: () => ({ observeSession }), on: () => () => {},
     } as unknown as Context
     const switcher = createSubagentSwitcher({
@@ -267,8 +277,9 @@ describe('read-only child transcript and provenance', () => {
     const errors: string[] = []
     const views: unknown[] = []
     const ctx = {
-      agents: { get: () => child, isOwnedBy: () => true },
-      subagents: { listChildren: async () => [entry] },
+      agents: { get: () => child },
+      subagents: { rootOf: () => main },
+      sessionProjections: catalogOf(() => [entry]),
       get: () => ({ observeSession }), on: () => () => {},
     } as unknown as Context
     const switcher = createSubagentSwitcher({
@@ -291,8 +302,8 @@ describe('read-only child transcript and provenance', () => {
     const errors: string[] = []
     const views: unknown[] = []
     const ctx = {
-      agents: { get: () => undefined, isOwnedBy: () => false },
-      subagents: { listChildren: async () => listed },
+      agents: { get: () => undefined },
+      sessionProjections: catalogOf(() => listed),
       get: () => undefined, on: () => () => {},
     } as unknown as Context
     const switcher = createSubagentSwitcher({

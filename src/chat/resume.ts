@@ -12,7 +12,7 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
-import type {} from '@deepseek-ai/dsh-session-title'
+import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
 import type {
   SessionQueryEngine,
   SessionRecord,
@@ -117,10 +117,12 @@ export function createResumeController(deps: ResumeControllerDeps): ResumeContro
       cacheTitle: cache === undefined
         ? undefined
         : (record, log) => {
-            const cached = cache.cachedSnapshot(record.header, ['title'])
+            // 0.3: the zero-I/O cached read moved to sessionProjections; the cold path folds the title from the
+            // complete log, as 0.3's sessionQuery does, without the old fire-and-forget cache write-back.
+            const cached = ctx.sessionProjections.getProjectionsFromCache(record.header, ['title'])
             return cached !== undefined && 'title' in cached.values
               ? cached.values.title
-              : cache.coldSnapshot(record.header, log.inheritedEventCount, log.events).values.title
+              : foldSessionTitle(log.events)?.title
           },
       batchTitles: (records, signal) => listQuery.readTitleSnapshots(records.map(record => record.header.id), signal),
       concurrency: resolved.resumeScanConcurrency,

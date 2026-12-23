@@ -1,5 +1,6 @@
 /** Composer shortcuts owned by dsh-tui. pi-tui's editor and modal bindings stay in their own components. */
-import { matchesKey, type KeyId } from '@earendil-works/pi-tui'
+import { isKeyRelease, matchesKey, type KeyId } from '@earendil-works/pi-tui'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 
 export const DEFAULT_KEYS = Object.freeze({
   cards: 'ctrl+t',
@@ -108,4 +109,24 @@ export class TuiKeymap {
     const owned = context === 'composer' ? composerActions : browserActions
     return owned.find(action => matchesKey(data, this.current[action]))
   }
+}
+
+/**
+ * The composer action one input event triggers. While a modal (an overlay or the focused subagent strip) owns the
+ * keys, none: the key goes to that modal, so Esc on an approval dialog rejects without cancelling the turn. A key
+ * release (kitty `\x1b[27;1:3u` for Esc) is not a press and triggers none, so releasing Esc never cancels a turn
+ * (L-248); presses and repeats resolve through the keymap.
+ */
+export function composerAction(keymap: TuiKeymap, data: string, modalOwnsKeys = false): TuiAction | undefined {
+  return modalOwnsKeys || isKeyRelease(data) ? undefined : keymap.resolve(data)
+}
+
+/**
+ * The composer's `cancel` action: cancels the running turn as a user cancel.
+ * @returns whether a turn was running and is now cancelled; `false` leaves the key unconsumed.
+ */
+export function cancelRunningTurn(agent: Pick<Agent, 'status' | 'cancel'>): boolean {
+  if (agent.status !== 'running') return false
+  agent.cancel({ kind: 'user' })
+  return true
 }

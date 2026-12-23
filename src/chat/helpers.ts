@@ -28,7 +28,8 @@ export class HintEditor extends Editor {
   hintPrefix = ''
 
   override render(width: number): string[] {
-    const lines = super.render(width)
+    // pi-tui 1.11 may return its cached render array; copy before writing row 0 so the cache never holds the hint.
+    const lines = [...super.render(width)]
     if (this.hint === undefined || this.getText() !== '') return lines
     const content = lines[0]
     /* v8 ignore next -- Editor always renders one content row. */

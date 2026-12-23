@@ -9,19 +9,46 @@
  */
 import { describe, it, expect, vi } from 'vitest'
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import type { ModelSelectionRef } from '@deepseek-ai/dsh-agent'
-import { createModelController, type ModelControllerDeps } from '../src/chat/model-command.ts'
+import type { ModelSelection } from '@deepseek-ai/dsh-agent'
+import {
+  createModelController,
+  nextStepRoute,
+  NO_MODEL_NOTICE,
+  seedHostDefault,
+  type ModelControllerDeps,
+} from '../src/chat/model-command.ts'
 
 const WINDOW = 1_048_576
 
 /** Flush pending microtasks so `.then` chains settle. */
 const flush = async (): Promise<void> => { for (let i = 0; i < 5; i += 1) await Promise.resolve() }
+/** Settle a queued `/model` command: the catalog read, the choice resolves, the pick. */
+const settle = async (): Promise<void> => { for (let i = 0; i < 20; i += 1) await Promise.resolve() }
 
-function harness(resolveModelInfo: (p: string, m: string) => Promise<{ context?: { contextWindow?: number } }>) {
+/**
+ * The Agent's model as `createModelController` sees it: a recorded pick, else the options fallback.
+ * @param options - the live options fallback.
+ * @param recorded - an already recorded pick.
+ */
+function fakeModel(options: ModelSelection | undefined, recorded?: ModelSelection) {
+  let pick = recorded
+  return {
+    current: () => pick ?? options,
+    select: vi.fn((selection: ModelSelection) => { pick = selection }),
+  }
+}
+
+function harness(
+  resolveModelInfo: (p: string, m: string) => Promise<{ context?: { contextWindow?: number } }>,
+  model = fakeModel(undefined, { provider: 'openrouter', model: 'm' }),
+) {
   let adaptersUpdated: () => void = () => {}
-  const target: ModelSelectionRef = { current: { provider: 'openrouter', model: 'm' }, assembled: undefined }
   const ctx = {
-    llm: { resolveModelInfo },
+    llm: {
+      resolveModelInfo,
+      listProviders: () => [{ id: 'openrouter' }],
+      listModels: async () => [{ provider: 'openrouter', id: 'm', name: 'm' }, { provider: 'openrouter', id: 'm2', name: 'm2' }],
+    },
     on: (event: string, handler: () => void) => {
       if (event === 'llm/adapters-updated') adaptersUpdated = handler
       return () => {}
@@ -29,7 +56,7 @@ function harness(resolveModelInfo: (p: string, m: string) => Promise<{ context?:
   }
   const deps = {
     ctx,
-    target,
+    model,
     appendNotice: vi.fn(),
     requestRender: vi.fn(),
     isDisposed: () => false,
@@ -88,5 +115,59 @@ describe('createModelController context-window resolution', () => {
     fireAdaptersUpdated()
     await flush()
     expect(deps.appendNotice).toHaveBeenCalledTimes(1) // not re-emitted
+  })
+})
+
+describe('/model picks are durable per session (dsh 0.3)', () => {
+  const resolves = async (): Promise<{ context?: { contextWindow?: number } }> => ({ context: { contextWindow: WINDOW } })
+
+  it('records a pick through the model once, with its full selection', async () => {
+    const model = fakeModel(undefined, { provider: 'openrouter', model: 'm' })
+    const { controller, deps } = harness(resolves, model)
+    controller.queueModelCommand('openrouter m2')
+    await settle()
+    expect(model.select.mock.calls).toEqual([[{ provider: 'openrouter', model: 'm2' }]])
+    expect(deps.appendNotice).toHaveBeenCalledWith('Model selected: openrouter/m2. New steps will use it.')
+  })
+
+  it('records a pick that repeats a route only the options fallback names', async () => {
+    const model = fakeModel({ provider: 'openrouter', model: 'm' })
+    const { controller, deps } = harness(resolves, model)
+    controller.queueModelCommand('openrouter m')
+    await settle()
+    expect(model.select.mock.calls).toEqual([[{ provider: 'openrouter', model: 'm' }]])
+    expect(deps.appendNotice).toHaveBeenCalledWith('Model is already openrouter/m.')
+  })
+})
+
+describe('host-default seed records nothing (dsh 0.3)', () => {
+  const agentWith = (model: ReturnType<typeof fakeModel>) => ({ model, options: {} as { provider?: string, model?: string } })
+
+  it('fills an unset route through the options and never selects', () => {
+    const options: { provider?: string, model?: string } = {}
+    const model = { current: () => options.provider && options.model ? { provider: options.provider, model: options.model } : undefined, select: vi.fn() }
+    expect(seedHostDefault({ model, options } as never, { provider: 'openrouter', model: 'd' })).toBe(true)
+    expect(options).toEqual({ provider: 'openrouter', model: 'd' })
+    expect(model.current()).toEqual({ provider: 'openrouter', model: 'd' })
+    expect(model.select).not.toHaveBeenCalled()
+  })
+
+  it('leaves a bound route alone and ignores a malformed default', () => {
+    const bound = agentWith(fakeModel(undefined, { provider: 'openrouter', model: 'm' }))
+    expect(seedHostDefault(bound as never, { provider: 'openrouter', model: 'd' })).toBe(false)
+    expect(bound.options).toEqual({})
+    const unset = agentWith(fakeModel(undefined))
+    expect(seedHostDefault(unset as never, { provider: 'openrouter' })).toBe(false)
+    expect(seedHostDefault(unset as never, undefined)).toBe(false)
+    expect(unset.options).toEqual({})
+  })
+})
+
+describe('session-reference previews need a route (dsh 0.3)', () => {
+  it('gives the next step\'s provider and model, or nothing when no model is selected', () => {
+    expect(nextStepRoute(fakeModel(undefined))).toBeUndefined()
+    expect(nextStepRoute(fakeModel(undefined, { provider: 'openrouter', model: 'm', reasoningEffort: 'high' })))
+      .toEqual({ provider: 'openrouter', model: 'm' })
+    expect(NO_MODEL_NOTICE).toBe('No model selected; choose one with /model.')
   })
 })
