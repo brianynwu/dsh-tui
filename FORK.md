@@ -44,8 +44,17 @@ fresh resolve. Foundry cycle `dep-bump-2612-20261222-f10c`. Changes, each proven
   GHSA-fc5q-39xc-vjpf (withdrawn upstream; dev-only) as `not_affected` (record:
   `cycles/dep-bump-2612-20261222-f10c/exposure.md`).
 
-`lib/` rebuilds byte-identically (`npm ci --ignore-scripts && npm run build`); `sha256(lib/index.js)` = `7dbeb237…`.
-vitest 196/196.
+- **Boot fix.** The first cut died at `createTuiChat` on a real dsh 0.3 launch, which the mocked suite never reached.
+  `inject` now declares `sessionProjections`: the child list and `/resume`'s cached title read it, and cordis 4.2
+  throws `cannot get property "sessionProjections" without inject` otherwise. `requestRender` also defers any render
+  asked for during construction (the subagent switcher refreshes in its constructor) until the controllers exist, then
+  runs it once. `test/inject-declared.test.ts` fails on any `ctx.<service>` read outside `inject`, the cordis built-ins
+  and the package's own services. `test/boot.e2e.test.ts` (set `DSH_BIN` to a dsh 0.3 launcher; it skips otherwise)
+  packs the tree, installs it into a scratch `DSH_HOME` and boots `dsh --profile tui` under a pty twice: to the prompt
+  and Ctrl+D, then `/resume` over the first session.
+
+`lib/` rebuilds byte-identically (`npm ci --ignore-scripts && npm run build`); `sha256(lib/index.js)` = `42160bd2…`.
+vitest 200/200 with `DSH_BIN` set (198 passed and 2 skipped without it).
 
 ## dsh 0.2.1-rc.5 line, pi-tui 1.5.0 (2026-11-04)
 

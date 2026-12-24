@@ -248,7 +248,7 @@ export abstract class TuiExtensionService extends Service {
 }
 
 export const name = 'ui-tui'
-export const inject = ['agents', 'sessions', 'commands', 'userQuestions', 'tools', 'llm', 'systemPrompt', 'tokenMeter', 'tuiPrompt', 'permissionPresets', 'subagents']
+export const inject = ['agents', 'sessions', 'commands', 'userQuestions', 'tools', 'llm', 'systemPrompt', 'tokenMeter', 'tuiPrompt', 'permissionPresets', 'subagents', 'sessionProjections']
 
 /** Model guidance for path-only file references selected through the TUI. */
 export const FILE_REFERENCE_PROMPT = 'Paths prefixed with @ are files explicitly referenced by the user. Use the read tool when their contents are needed; do not claim to have inspected a file before reading it.'
@@ -640,8 +640,13 @@ export function createTuiChat(
   }
   updateTerminalTitle()
 
+  // Children built before the controllers exist (the subagent switcher refreshes in its constructor) may ask for a
+  // render; it waits for construction to end, when one render runs, so no render reads an unassigned controller.
+  let constructed = false
+  let renderDeferred = false
   const requestRender = (): void => {
     if (disposed) return
+    if (!constructed) { renderDeferred = true; return }
     updatePromptValues()
     const inputPrompt = renderInputPrompt()
     editor.setPrompt({ first: inputPrompt, continuation: ' '.repeat(visibleWidth(inputPrompt)) })
@@ -794,7 +799,9 @@ export function createTuiChat(
     requestRender,
     isDisposed,
   })
-  updatePromptValues()
+  constructed = true
+  if (renderDeferred) requestRender()
+  else updatePromptValues()
 
   // Seed the initial model from the host's model-provider plugin when nothing else bound it (no recorded
   // selection, no logged header, empty agent options ⇒ `agent.model.current()` is undefined). A TUI shell composes
